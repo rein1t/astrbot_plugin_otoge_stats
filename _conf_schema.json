@@ -1,0 +1,81 @@
+{
+  "developer_token": {
+    "description": "落雪（LXNS）Developer Token",
+    "type": "string",
+    "default": "",
+    "hint": "查询玩家 B50 实力画像时必填（在落雪咖啡屋开发者中心申请）；仅查歌名/定数/诈称评价时可留空。"
+  },
+  "diving_fish_token": {
+    "description": "水鱼（Diving-Fish）Developer Token（选填）",
+    "type": "string",
+    "default": "",
+    "hint": "选填；不填时水鱼公开 B50 接口仍可查未设隐私的 QQ，填写后支持更全权限。"
+  },
+  "default_game": {
+    "description": "默认查询游戏",
+    "type": "string",
+    "options": [
+      "auto",
+      "maimai",
+      "chunithm"
+    ],
+    "labels": [
+      "自动识别（推荐）",
+      "舞萌 DX (maimai)",
+      "中二节奏 (CHUNITHM)"
+    ],
+    "default": "auto",
+    "hint": "当未指定游戏时，查歌默认检索的游戏范围。"
+  },
+  "cache_refresh_hours": {
+    "description": "曲库缓存自动刷新间隔（小时）",
+    "type": "int",
+    "slider": {
+      "min": 1,
+      "max": 168,
+      "step": 1
+    },
+    "default": 24,
+    "hint": "后台自动拉取落雪、水鱼、otoge-db 与 chunirec 数据的间隔小时数。"
+  },
+  "enable_jp_diff": {
+    "description": "启用日服定数与新曲对照（otoge-db）",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后会合并 otoge-db 日服数据，显示国服与日服升降定数差，并收录日服未在国服配信的新曲。"
+  },
+  "enable_chunirec_stats": {
+    "description": "启用 chunirec 中二统计与诈称判定",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后会抓取 chunirec.net 的 EXP/MAS/ULT 达成率，按同定数中位数 SSS+ 率自动给出诈称/雅迪评价。"
+  },
+  "chuni_rank_limit": {
+    "description": "中二日服鸟率/鸟加率排行榜默认输出条数",
+    "type": "int",
+    "slider": {
+      "min": 3,
+      "max": 30,
+      "step": 1
+    },
+    "default": 10,
+    "hint": "查询中二日服鸟率/鸟加率排行榜时默认展示的谱面条数（上限 30）。"
+  },
+  "request_timeout": {
+    "description": "网络请求超时（秒）",
+    "type": "int",
+    "slider": {
+      "min": 5,
+      "max": 60,
+      "step": 1
+    },
+    "default": 15,
+    "hint": "拉取外部曲库或查询玩家成绩时的 HTTP 超时秒数。"
+  },
+  "roast_provider_id": {
+    "description": "独立锐评生成模型（使用 Sunny 风格独立写锐评，留空则用默认主模型）",
+    "type": "string",
+    "_special": "select_provider",
+    "default": ""
+  }
+}
