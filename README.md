@@ -30,3 +30,7 @@
 ```bash
 python -m unittest discover -s tests
 ```
+
+## 许可
+
+MIT
