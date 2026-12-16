@@ -8,7 +8,7 @@ import re
 import statistics
 import unicodedata
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, Iterable
 
 MAI_DIFF_NAMES = {
     0: "BASIC",
@@ -305,6 +305,192 @@ def _extract_alias_map(raw: Any) -> dict[int, list[str]]:
     return alias_map
 
 
+_NOISE_ALIASES = frozenset({
+    "雅迪",
+    "大粪",
+    "傻逼",
+    "煞笔",
+    "屎",
+    "粪便",
+    "儿歌",
+    "老婆",
+    "老公",
+    "妈妈",
+    "出生",
+    "答辩",
+    "大便",
+})
+
+
+def _safe_alias_id(val: Any) -> int | None:
+    if isinstance(val, bool) or val is None or isinstance(val, float):
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        s = val.strip()
+        if not s or not s.isascii():
+            return None
+        if s[0] in "+-":
+            return int(s) if len(s) > 1 and s[1:].isdigit() else None
+        return int(s) if s.isdigit() else None
+    return None
+
+
+def _clean_alias_items(raw_list: Any) -> list[str]:
+    if not isinstance(raw_list, list):
+        return []
+    out: list[str] = []
+    for item in raw_list:
+        if not isinstance(item, str):
+            continue
+        s = item.strip()
+        if s:
+            out.append(s)
+    return out
+
+
+def parse_yuzu_aliases(raw: Any) -> tuple[dict[int, list[str]], dict[str, list[str]]]:
+    """解析柚子舞萌别名接口数据，返回 (by_id, by_title)。"""
+    by_id: dict[int, list[str]] = {}
+    by_title: dict[str, list[str]] = {}
+    if isinstance(raw, dict):
+        items = raw.get("content")
+        if not isinstance(items, list):
+            items = raw.get("songs")
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        return by_id, by_title
+
+    if not isinstance(items, list):
+        return by_id, by_title
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        vals = _clean_alias_items(item.get("Alias") if "Alias" in item else item.get("aliases"))
+        if not vals:
+            continue
+        sid = _safe_alias_id(
+            item.get("SongID")
+            if "SongID" in item
+            else (item.get("song_id") if "song_id" in item else item.get("id"))
+        )
+        if sid is not None:
+            by_id.setdefault(sid, []).extend(vals)
+        name = str(item.get("Name") or item.get("name") or item.get("title") or "").strip()
+        if name:
+            norm = normalize_title(name)
+            if norm:
+                by_title.setdefault(norm, []).extend(vals)
+    return by_id, by_title
+
+
+def parse_community_chu_aliases(raw: Any) -> dict[int, list[str]]:
+    """解析 AmethystTim/chunithm-alias 社区中二别名库，按整数 cid 索引。"""
+    alias_map: dict[int, list[str]] = {}
+    if isinstance(raw, dict):
+        items = raw.get("songs")
+        if not isinstance(items, list):
+            items = raw.get("aliases")
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        return alias_map
+
+    if not isinstance(items, list):
+        return alias_map
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        cid = _safe_alias_id(
+            item.get("cid")
+            if "cid" in item
+            else (item.get("song_id") if "song_id" in item else item.get("id"))
+        )
+        vals = _clean_alias_items(item.get("aliases") if "aliases" in item else item.get("Alias"))
+        if cid is not None and vals:
+            alias_map.setdefault(cid, []).extend(vals)
+    return alias_map
+
+
+def parse_gcm_tsv_aliases(tsv_text: str) -> dict[str, list[str]]:
+    """解析 GCM-bot TSV 别名表（标准曲名\\t别名1\\t别名2...），按 normalize_title 归集。"""
+    if not isinstance(tsv_text, str):
+        return {}
+    cleaned = tsv_text.lstrip("\ufeff")
+    if not cleaned.strip():
+        return {}
+    alias_map: dict[str, list[str]] = {}
+    for line in cleaned.splitlines():
+        if not line or not line.strip():
+            continue
+        cols = line.split("\t")
+        norm = normalize_title(cols[0])
+        if not norm:
+            continue
+        vals = [c.strip() for c in cols[1:] if c.strip()]
+        if vals:
+            alias_map.setdefault(norm, []).extend(vals)
+    return alias_map
+
+
+def _merge_gcm_maps(*maps: dict[str, list[str]] | None) -> dict[str, list[str]]:
+    merged: dict[str, list[str]] = {}
+    for m in maps:
+        if not isinstance(m, dict):
+            continue
+        for k, vals in m.items():
+            if not k or not isinstance(vals, list):
+                continue
+            merged.setdefault(k, []).extend(vals)
+    return merged
+
+
+def sanitize_and_merge_aliases(
+    title: str,
+    *groups: Iterable[str] | tuple[Iterable[str] | None, bool] | None,
+    filter_noise: bool = True,
+) -> list[str]:
+    """清洗并按组优先级保序去重合并别名；支持 (aliases, apply_noise_filter) 覆写。"""
+    title_cf = unicodedata.normalize("NFKC", str(title or "")).strip().casefold()
+    seen: set[str] = set()
+    result: list[str] = []
+
+    for group in groups:
+        if group is None:
+            continue
+        group_filter = filter_noise
+        items: Iterable[str] | None
+        if isinstance(group, tuple) and len(group) == 2 and isinstance(group[1], bool):
+            items, group_filter = group
+        else:
+            items = group  # type: ignore[assignment]
+        if items is None:
+            continue
+
+        for raw in items:
+            if raw is None or isinstance(raw, bool):
+                continue
+            s = str(raw).strip()
+            if not s or len(s) > 32:
+                continue
+            nfkc_cf = unicodedata.normalize("NFKC", s).casefold()
+            if title_cf and nfkc_cf == title_cf:
+                continue
+            if group_filter and nfkc_cf in _NOISE_ALIASES:
+                continue
+            dedup_key = normalize_title(s) or nfkc_cf
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+            result.append(s)
+
+    return result
+
+
 def _maimai_fit_verdict(cn_const: float | None, fit_diff: float | None) -> tuple[float | None, str]:
     if cn_const is None or fit_diff is None:
         return None, ""
@@ -361,10 +547,38 @@ def build_maimai_catalog(
     lxns_aliases: Any,
     df_stats: Any,
     otoge_mai: Any,
+    arcade_data: dict[str, Any] | None = None,
+    yuzu_aliases: Any = None,
+    gcm_aliases: dict[str, list[str]] | None = None,
 ) -> list[dict[str, Any]]:
-    """融合落雪国服曲库、别名、水鱼拟合定数与 otoge-db 日服数据，构建舞萌完整曲库。"""
+    """融合 arcade-songs 主曲库、落雪国服曲库、别名、水鱼拟合与 otoge-db。"""
     songs_raw = _extract_song_list(lxns_songs)
     alias_map = _extract_alias_map(lxns_aliases)
+    if (
+        isinstance(yuzu_aliases, tuple)
+        and len(yuzu_aliases) == 2
+        and isinstance(yuzu_aliases[0], dict)
+        and isinstance(yuzu_aliases[1], dict)
+    ):
+        yuzu_by_id, yuzu_by_title = yuzu_aliases
+    else:
+        yuzu_by_id, yuzu_by_title = parse_yuzu_aliases(yuzu_aliases)
+    gcm_map = gcm_aliases if isinstance(gcm_aliases, dict) else {}
+
+    def _mai_aliases(title: str, norm_title: str, sid: int | None) -> list[str]:
+        lxns_grp = alias_map.get(sid, []) if sid is not None else []
+        if sid is not None and sid in yuzu_by_id:
+            yuzu_grp = yuzu_by_id[sid]
+        else:
+            yuzu_grp = yuzu_by_title.get(norm_title, []) if norm_title else []
+        gcm_grp = gcm_map.get(norm_title, []) if norm_title else []
+        return sanitize_and_merge_aliases(
+            title,
+            (lxns_grp, False),
+            (yuzu_grp, True),
+            (gcm_grp, True),
+        )
+
     df_charts = df_stats.get("charts", {}) if isinstance(df_stats, dict) else {}
 
     otoge_by_title: dict[str, dict[str, Any]] = {}
@@ -459,7 +673,7 @@ def build_maimai_catalog(
                 "artist": str(song.get("artist") or ""),
                 "genre": str(song.get("genre") or ""),
                 "bpm": song.get("bpm"),
-                "aliases": alias_map.get(sid, []) if sid is not None else [],
+                "aliases": _mai_aliases(title, norm_title, sid),
                 "jp_only": False,
                 "charts": charts_out,
             }
@@ -485,13 +699,19 @@ def build_maimai_catalog(
                 "artist": str(item.get("artist") or ""),
                 "genre": str(item.get("catcode") or ""),
                 "bpm": item.get("bpm"),
-                "aliases": [],
+                "aliases": _mai_aliases(title, norm_title, None),
                 "jp_only": True,
                 "charts": charts_out,
             }
         )
 
-    return catalog
+    return _merge_arcade_catalog(
+        catalog,
+        "maimai",
+        arcade_data,
+        otoge_by_title=otoge_by_title,
+        extra_aliases_fn=lambda s: _mai_aliases(s["title"], s["norm_title"], s.get("id")),
+    )
 
 
 def _extract_otoge_chu_notes(item: dict[str, Any], prefix: str) -> dict[str, Any] | None:
@@ -514,10 +734,32 @@ def build_chunithm_catalog(
     df_chu_music: Any,
     otoge_chu: Any,
     chunirec_stats: Any,
+    arcade_data: dict[str, Any] | None = None,
+    community_aliases: Any = None,
+    gcm_aliases: dict[str, list[str]] | None = None,
 ) -> list[dict[str, Any]]:
-    """融合落雪中二曲库、别名、水鱼物量、otoge-db 日服数据与 chunirec 统计。"""
+    """融合 arcade-songs 主曲库、落雪 ID/别名、水鱼物量、otoge-db 与 chunirec。"""
     songs_raw = _extract_song_list(lxns_songs)
     alias_map = _extract_alias_map(lxns_aliases)
+    if (
+        isinstance(community_aliases, dict)
+        and all(isinstance(k, int) for k in community_aliases.keys())
+    ):
+        comm_map = community_aliases
+    else:
+        comm_map = parse_community_chu_aliases(community_aliases)
+    gcm_map = gcm_aliases if isinstance(gcm_aliases, dict) else {}
+
+    def _chu_aliases(title: str, norm_title: str, sid: int | None) -> list[str]:
+        lxns_grp = alias_map.get(sid, []) if sid is not None else []
+        comm_grp = comm_map.get(sid, []) if sid is not None else []
+        gcm_grp = gcm_map.get(norm_title, []) if norm_title else []
+        return sanitize_and_merge_aliases(
+            title,
+            (lxns_grp, False),
+            (comm_grp, True),
+            (gcm_grp, True),
+        )
 
     df_by_id: dict[int, dict[str, Any]] = {}
     if isinstance(df_chu_music, list):
@@ -661,7 +903,7 @@ def build_chunithm_catalog(
                 "artist": str(song.get("artist") or ""),
                 "genre": str(song.get("genre") or ""),
                 "bpm": song.get("bpm"),
-                "aliases": alias_map.get(sid, []) if sid is not None else [],
+                "aliases": _chu_aliases(title, norm_title, sid),
                 "jp_only": False,
                 "charts": charts_out,
             }
@@ -723,10 +965,471 @@ def build_chunithm_catalog(
                 "artist": str(item.get("artist") or ""),
                 "genre": str(item.get("catname") or ""),
                 "bpm": item.get("bpm"),
-                "aliases": [],
+                "aliases": _chu_aliases(title, norm_title, oid),
                 "jp_only": True,
                 "charts": charts_out,
             }
         )
 
+    return _merge_arcade_catalog(
+        catalog,
+        "chunithm",
+        arcade_data,
+        chunirec_index,
+        otoge_by_title,
+        extra_aliases_fn=lambda s: _chu_aliases(s["title"], s["norm_title"], s.get("id")),
+    )
+
+
+def extract_arcade_versions(arcade_data: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """保留上游版本顺序及元数据；纯字符串版本名包装为字典。"""
+    versions = arcade_data.get("versions") if isinstance(arcade_data, dict) else None
+    if not isinstance(versions, list):
+        return []
+    return [dict(v) if isinstance(v, dict) else {"version": v}
+            for v in versions if isinstance(v, dict) or (isinstance(v, str) and v)]
+
+
+_ARCADE_DIFFICULTIES = {"basic": 0, "advanced": 1, "expert": 2, "master": 3,
+                        "remaster": 4, "ultima": 4, "lunatic": 4}
+_ONGEKI_DIFF_NAMES = {**CHU_DIFF_NAMES, 4: "LUNATIC"}
+_CHUNIREC_FIELDS = ("constant", "sss_plus_pct", "sss_pct", "fc_pct", "aj_pct", "players",
+                    "verdict", "median_sss", "sss_diff")
+
+
+def _arcade_regions(value: Any) -> dict[str, bool]:
+    if isinstance(value, dict):
+        return {str(k): v for k, v in value.items() if isinstance(v, bool)}
+    if isinstance(value, list):
+        return {v: True for v in value if isinstance(v, str) and v}
+    return {}
+
+
+def _arcade_song(raw: dict[str, Any], game: str) -> dict[str, Any]:
+    title = str(raw.get("title") or "").strip()
+    category = str(raw.get("category") or "")
+    arcade_id = raw.get("songId")
+    names = {"maimai": MAI_DIFF_NAMES, "chunithm": CHU_DIFF_NAMES, "ongeki": _ONGEKI_DIFF_NAMES}[game]
+    regions = _arcade_regions(raw.get("regions"))
+    charts: list[dict[str, Any]] = []
+    sheets = raw.get("sheets")
+    for sheet in sheets if isinstance(sheets, list) else []:
+        if not isinstance(sheet, dict):
+            continue
+        sheet_regions = _arcade_regions(sheet.get("regions"))
+        for region, available in sheet_regions.items():
+            regions[region] = regions.get(region, False) or available
+        kind = normalize_title(sheet.get("type"))
+        diff = normalize_title(sheet.get("difficulty"))
+        is_lunatic = game == "ongeki" and "lunatic" in (kind, diff)
+        idx = 4 if is_lunatic else _ARCADE_DIFFICULTIES.get(diff)
+        if idx is None or (idx == 4 and not is_lunatic and diff != normalize_title(names[4])):
+            continue
+        if game == "maimai":
+            kind = {"std": "standard", "deluxe": "dx"}.get(kind, kind or "standard")
+        counts = sheet.get("noteCounts")
+        notes = {k: _safe_int(v) for k, v in counts.items()} if isinstance(counts, dict) else {}
+        jp_constant = _safe_float(sheet.get("internalLevelValue"))
+        level_value = _safe_float(sheet.get("levelValue"))
+        chart = {
+            "type": kind, "difficulty": idx, "difficulty_name": names[idx],
+            "level": str(sheet.get("level") or ""),
+            # 舞萌/中二的 level_value 仍专指国服定数。
+            "level_value": level_value if game == "ongeki" else None,
+            "jp_level_value": level_value, "jp_constant": jp_constant,
+            "jp_diff": None, "jp_diff_label": _format_jp_diff(None, jp_constant)[1],
+            "note_designer": str(sheet.get("noteDesigner") or ""),
+            "notes": notes or None, "notes_total": notes.get("total"), "regions": sheet_regions,
+        }
+        if game == "ongeki":
+            chart.update(difficulty_key=names[idx].lower(), bells=notes.get("bell"), is_lunatic=is_lunatic)
+        elif game == "chunithm":
+            chart["combo"] = chart["notes_total"]
+        charts.append(chart)
+    return {
+        "game": game, "id": _safe_int(arcade_id), "arcade_id": arcade_id,
+        "title": title, "norm_title": normalize_title(title),
+        "artist": str(raw.get("artist") or ""), "genre": category, "category": category,
+        "bpm": raw.get("bpm"), "aliases": [], "jp_only": game != "ongeki",
+        "version": raw.get("version"), "release_date": raw.get("releaseDate"),
+        "is_new": raw.get("isNew") if isinstance(raw.get("isNew"), bool) else None, "image_name": str(raw.get("imageName") or ""),
+        "regions": regions, "charts": charts,
+    }
+
+
+def _merge_arcade_catalog(
+    catalog: list[dict[str, Any]], game: str, arcade_data: dict[str, Any] | None,
+    chunirec_index: dict[tuple[str, int], dict[str, Any]] | None = None,
+    otoge_by_title: dict[str, dict[str, Any]] | None = None,
+    extra_aliases_fn: Any = None,
+) -> list[dict[str, Any]]:
+    if arcade_data is None:
+        return catalog
+
+    def chart_key(chart: dict[str, Any]) -> tuple[Any, Any]:
+        return chart.get("type") if game == "maimai" else None, chart["difficulty"]
+
+    by_title: dict[str, list[dict[str, Any]]] = {}
+    for song in catalog:
+        by_title.setdefault(song["norm_title"], []).append(song)
+        song.update(version=None, release_date=None, is_new=None, image_name="", regions={})
+        for chart in song["charts"]:
+            chart["notes_total"] = (chart.get("notes") or {}).get("total")
+
+    matched: set[int] = set()
+    for raw in _extract_song_list(arcade_data):
+        arcade = _arcade_song(raw, game)
+        norm = arcade["norm_title"]
+        if not norm:
+            continue
+        candidates = [s for s in by_title.get(norm, ()) if id(s) not in matched]
+        # 跨站点 ID 不一定同源；先按归一化曲名匹配，重名时再用曲师 / ID 区分。
+        artist = normalize_title(arcade["artist"])
+        same_artist = [s for s in candidates if artist and normalize_title(s["artist"]) == artist]
+        matches = same_artist or candidates
+        same_id = [s for s in matches if arcade["id"] is not None and s["id"] == arcade["id"]]
+        matches = same_id or matches
+        if len(matches) != 1:
+            song = arcade
+            if callable(extra_aliases_fn):
+                song["aliases"] = extra_aliases_fn(song)
+            catalog.append(song)
+        else:
+            song = matches[0]
+            matched.add(id(song))
+            if song["id"] is None:
+                song["id"] = arcade["id"]
+            for field in ("artist", "genre", "bpm"):
+                song[field] = song[field] or arcade[field]
+            for field in ("arcade_id", "category", "version", "release_date", "is_new", "image_name", "regions"):
+                song[field] = arcade[field]
+            existing = {chart_key(c): c for c in song["charts"]}
+            for ac in arcade["charts"]:
+                k = chart_key(ac)
+                previous = existing.get(k)
+                if previous is None:
+                    song["charts"].append(ac)
+                    existing[k] = ac
+                    continue
+                for field in ("level", "note_designer"):
+                    previous[field] = previous.get(field) or ac[field]
+                previous.update(jp_level_value=ac["jp_level_value"], regions=ac["regions"])
+                if ac["jp_constant"] is not None:
+                    previous["jp_constant"] = ac["jp_constant"]
+                    previous["jp_diff"], previous["jp_diff_label"] = _format_jp_diff(
+                        previous["level_value"], ac["jp_constant"]
+                    )
+                if ac["notes"]:
+                    notes = {**(previous.get("notes") or {}),
+                             **{k: v for k, v in ac["notes"].items() if v is not None}}
+                    previous.update(notes=notes or None, notes_total=notes.get("total"))
+                    if game == "chunithm" and previous.get("combo") is None:
+                        previous["combo"] = previous["notes_total"]
+
+        otoge = (otoge_by_title or {}).get(norm)
+        if otoge:
+            for chart in song["charts"]:
+                if chart.get("jp_constant") is not None:
+                    continue
+                prefixes = _CHU_PREFIXES if game == "chunithm" else (
+                    _MAI_DX_PREFIXES if chart.get("type") == "dx" else _MAI_STD_PREFIXES
+                )
+                prefix = next((p for p, idx in prefixes if idx == chart["difficulty"]), None)
+                fallback = _safe_float(otoge.get(f"{prefix}_i")) if prefix else None
+                if fallback is not None:
+                    chart["jp_constant"] = round(fallback, 1)
+                    chart["jp_diff"], chart["jp_diff_label"] = _format_jp_diff(chart.get("level_value"), fallback)
+
+        if chunirec_index:
+            for chart in song["charts"]:
+                record = chunirec_index.get((norm, chart["difficulty"]))
+                if record and not chart.get("chunirec"):
+                    chart["chunirec"] = {key: record.get(key) for key in _CHUNIREC_FIELDS}
     return catalog
+
+
+def build_ongeki_catalog(
+    arcade_data: dict[str, Any] | None,
+    curated_aliases: dict[str, list[str]] | None = None,
+    gcm_aliases: dict[str, list[str]] | None = None,
+) -> list[dict[str, Any]]:
+    """构建音击曲库（与舞萌/中二一样以列表保存谱面），并挂载精选与 GCM 别名。"""
+    curated_by_norm: dict[str, list[str]] = {}
+    if isinstance(curated_aliases, dict):
+        for raw_title, vals in curated_aliases.items():
+            if not isinstance(vals, list):
+                continue
+            norm = normalize_title(raw_title)
+            if norm:
+                curated_by_norm.setdefault(norm, []).extend(vals)
+    gcm_map = gcm_aliases if isinstance(gcm_aliases, dict) else {}
+
+    catalog: list[dict[str, Any]] = []
+    for raw in _extract_song_list(arcade_data):
+        if not str(raw.get("title") or "").strip():
+            continue
+        song = _arcade_song(raw, "ongeki")
+        norm = song["norm_title"]
+        curated_grp = curated_by_norm.get(norm, []) if norm else []
+        gcm_grp = gcm_map.get(norm, []) if norm else []
+        song["aliases"] = sanitize_and_merge_aliases(
+            song["title"],
+            (curated_grp, False),
+            (gcm_grp, True),
+        )
+        catalog.append(song)
+    return catalog
+
+
+def _norm_artist(artist: Any) -> str:
+    if not isinstance(artist, str):
+        return ""
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", artist).strip()).casefold()
+
+
+_TACHI_SEGA_NAMES = {"maimai": MAI_DIFF_NAMES, "chunithm": CHU_DIFF_NAMES, "ongeki": _ONGEKI_DIFF_NAMES}
+
+
+def _tachi_chart_level(chart, data):
+    history = data.get("levelHistory")
+    refresh = history.get("refresh") if isinstance(history, dict) else None
+    for row in (refresh, chart, data):
+        if not isinstance(row, dict):
+            continue
+        value = row.get("levelNum")
+        if not isinstance(value, bool) and (number := _safe_float(value)) is not None and number > 0:
+            return str(row.get("level") or chart.get("level") or f"{number:g}"), number
+    return str(chart.get("level") or ""), None
+
+
+def _tachi_sega_int(value):
+    if type(value) is int:
+        return value if 0 < value <= 0xFFFFFFFF else None
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,10}", value):
+        return _tachi_sega_int(int(value))
+    return None
+
+
+def compact_tachi_sega_ids(songs, charts, game):
+    """Join on Tachi's internal ID and retain only the fields needed for SEGA lookups."""
+    if not isinstance(songs, list) or not isinstance(charts, list):
+        raise ValueError("Tachi SEGA 曲库或谱面格式无效")
+    difficulty = {normalize_title(name): idx for idx, name in _TACHI_SEGA_NAMES[game].items()}
+    if game == "ongeki":
+        difficulty["remaster"] = 4
+    by_id = {}
+    for song in songs:
+        if (not isinstance(song, dict) or not isinstance(song.get("id"), (str, int))
+                or not normalize_title(song.get("title"))):
+            continue
+        artist, data = song.get("artist"), song.get("data")
+        entry = dict(title=song["title"].strip(), artist=artist if isinstance(artist, str) else "")
+        version = data.get("displayVersion") if isinstance(data, dict) else None
+        if isinstance(version, str) and version.strip():
+            entry["version"] = version.strip()
+        by_id[str(song["id"])] = entry
+    for chart in charts:
+        if not isinstance(chart, dict):
+            continue
+        song = by_id.get(str(chart.get("songID")))
+        data = chart.get("data")
+        if song is None or not isinstance(data, dict):
+            continue
+        raw = data.get("inGameID")
+        ids = {sid for val in (raw if isinstance(raw, list) else [raw]) if (sid := _tachi_sega_int(val)) is not None}
+        if not ids:
+            continue
+        song.setdefault("alt_ids", set()).update(ids)
+        diff = difficulty.get(normalize_title(chart.get("difficulty")))
+        sid = min(ids)
+        # Prefer regular Ongeki charts; Lunatic often has a standalone 8000+ ID.
+        if game != "ongeki" or diff != 4:
+            song["primary_id"] = min(sid, song.get("primary_id", sid))
+        if diff is not None:
+            kind = "dx" if game == "maimai" and sid >= 10000 else "standard" if game == "maimai" else ""
+            key = f"{diff}:{kind}" if kind else str(diff)
+            level, constant = _tachi_chart_level(chart, data)
+            max_plat = _tachi_sega_int(data.get("maxPlatScore")) if game == "ongeki" else None
+            rank = (chart.get("isPrimary") is not False, constant is not None, max_plat or 0, -sid)
+            sheets = song.setdefault("charts", {})
+            if key not in sheets or rank > sheets[key][0]:
+                sheet = dict(in_game_id=sid)
+                if kind:
+                    sheet["type"] = kind
+                if level:
+                    sheet["level"] = level
+                if constant is not None:
+                    sheet["level_value"] = constant
+                if max_plat is not None:
+                    sheet["max_plat_score"] = max_plat
+                sheets[key] = (rank, sheet)
+    entries = []
+    for song in by_id.values():
+        if ids := song.get("alt_ids"):
+            song["alt_ids"] = sorted(ids)
+            song.setdefault("primary_id", min(ids))
+            if "charts" in song:
+                song["charts"] = {key: sheet for key, (_, sheet) in song["charts"].items()}
+            entries.append(song)
+    if not entries:
+        raise ValueError("Tachi SEGA 曲库无可关联的 inGameID")
+    return entries
+
+
+def apply_tachi_sega_ids(songs_catalog, compact_entries, game):
+    """Enrich by title and artist, including disjoint Ongeki chart sets split into separate songs."""
+    if not isinstance(compact_entries, list):
+        return
+    indexes = []
+    for songs in (songs_catalog, compact_entries):
+        by_title = {}
+        for song in songs:
+            if isinstance(song, dict) and (norm := normalize_title(song.get("title"))):
+                by_title.setdefault(norm, []).append(song)
+        indexes.append(by_title)
+    targets, entries = indexes
+    matched = set()
+    for norm, group in targets.items():
+        sources = entries.get(norm, [])
+        by_artist = {}
+        for song in group:
+            by_artist.setdefault(_norm_artist(song.get("artist")), []).append(song)
+        split_artists = set()
+        if game == "ongeki":
+            for artist, siblings in by_artist.items():
+                if not artist or len(siblings) < 2:
+                    continue
+                seen = set()
+                for sibling in siblings:
+                    diffs = {_safe_int(chart.get("difficulty")) for chart in sibling.get("charts") or []}
+                    if not diffs or not diffs <= _ONGEKI_DIFF_NAMES.keys() or seen & diffs:
+                        break
+                    seen.update(diffs)
+                else:
+                    split_artists.add(artist)
+        for song in group:
+            artist = _norm_artist(song.get("artist"))
+            split = artist in split_artists
+            if len(group) == len(sources) == 1:
+                candidates = sources
+            elif artist and (len(by_artist[artist]) == 1 or split):
+                candidates = [s for s in sources if _norm_artist(s.get("artist")) == artist]
+            else:
+                continue
+            if len(candidates) != 1:
+                continue
+            entry = candidates[0]
+            matched.add(id(entry))
+            primary = _tachi_sega_int(entry.get("primary_id"))
+            sheets = entry.get("charts")
+            aliases = entry.get("alt_ids")
+            if split:
+                # A standalone Lunatic row must not claim the normal row's ID (or vice versa).
+                chart_ids = set()
+                if isinstance(sheets, dict):
+                    for chart in song.get("charts") or []:
+                        data = sheets.get(str(chart.get("difficulty")))
+                        if isinstance(data, dict) and (sid := _tachi_sega_int(data.get("in_game_id"))) is not None:
+                            chart_ids.add(sid)
+                if chart_ids and primary not in chart_ids:
+                    primary = min(chart_ids)
+                aliases = sorted(chart_ids) if chart_ids else [primary] if primary is not None else []
+                song["alt_ids"] = []  # Do not retain aliases assigned to the other half.
+            if primary is not None and (split or _tachi_sega_int(song.get("id")) is None):
+                song["id"] = primary
+            if isinstance(aliases, list):
+                song["alt_ids"] = sorted({sid for raw in [*(song.get("alt_ids") or []), *aliases]
+                                          if (sid := _tachi_sega_int(raw)) is not None})
+            if game != "ongeki" or not isinstance(sheets, dict):
+                continue
+            for chart in song.get("charts") or []:
+                data = sheets.get(str(chart.get("difficulty")))
+                if not isinstance(data, dict):
+                    continue
+                if (sid := _tachi_sega_int(data.get("in_game_id"))) is not None:
+                    chart["in_game_id"] = sid
+                if (max_plat := _tachi_sega_int(data.get("max_plat_score"))) is not None:
+                    chart["max_plat_score"] = max_plat
+                    if not chart.get("notes_total"):
+                        chart["notes_total"] = max_plat // 2
+
+    occupied = {sid for song in songs_catalog for raw in (song.get("id"), song.get("arcade_id"),
+                                                         *(song.get("alt_ids") or []))
+                if (sid := _tachi_sega_int(raw)) is not None}
+    names = _TACHI_SEGA_NAMES[game]
+    for norm, group in entries.items():
+        existing = targets.get(norm, [])
+        for entry in group:
+            sid = _tachi_sega_int(entry.get("primary_id"))
+            if id(entry) in matched or sid is None or sid in occupied:
+                continue
+            artist = _norm_artist(entry.get("artist"))
+            # Do not invent a second song when title matches but the artist cannot disambiguate it.
+            if existing and (not artist or any(_norm_artist(s.get("artist")) in ("", artist) for s in existing)):
+                continue
+            aliases = {n for raw in entry.get("alt_ids") or [] if (n := _tachi_sega_int(raw)) is not None}
+            aliases = sorted((aliases - occupied) | {sid})
+            sheets = entry.get("charts")
+            charts = []
+            for key, sheet in (sheets.items() if isinstance(sheets, dict) else ()):
+                diff = _safe_int(str(key).partition(":")[0])
+                if diff not in names or not isinstance(sheet, dict):
+                    continue
+                constant = _safe_float(sheet.get("level_value"))
+                constant = constant if constant is not None and constant > 0 else None
+                max_plat = _tachi_sega_int(sheet.get("max_plat_score"))
+                charts.append(dict(difficulty=diff, difficulty_name=names[diff], level=sheet.get("level") or "",
+                                   type=sheet.get("type") or "", level_value=constant, jp_constant=constant,
+                                   in_game_id=_tachi_sega_int(sheet.get("in_game_id")), max_plat_score=max_plat,
+                                   notes_total=max_plat // 2 if max_plat is not None else None))
+            songs_catalog.append(dict(game=game, id=sid, alt_ids=aliases, title=entry["title"], norm_title=norm,
+                                      artist=entry.get("artist") or "", version=entry.get("version"), image_name="",
+                                      aliases=[], tachi_only=True, charts=sorted(charts, key=lambda c: c["difficulty"])))
+            occupied.update(aliases)
+
+
+def propagate_cross_game_aliases(catalog: dict[str, Any]) -> None:
+    """八游联动曲跨游戏中文别名自动继承（按精确 norm_title + 曲师兼容，幂等且不经空曲师中转）。"""
+    games = ("maimai", "chunithm", "ongeki", "sdvx", "jubeat", "gc", "taiko", "iidx")
+    snapshots: list[tuple[str, dict[str, Any], list[str]]] = []
+    by_norm: dict[str, list[tuple[str, dict[str, Any], list[str]]]] = {}
+    for game in games:
+        songs = catalog.get(game)
+        if not isinstance(songs, list):
+            continue
+        for song in songs:
+            if not isinstance(song, dict):
+                continue
+            norm = song.get("norm_title") or normalize_title(song.get("title"))
+            if not norm:
+                continue
+            own = list(song.get("aliases") or [])
+            entry = (game, song, own)
+            snapshots.append(entry)
+            by_norm.setdefault(norm, []).append(entry)
+
+    distinct_artists_by_norm: dict[str, set[str]] = {}
+    for norm, entries in by_norm.items():
+        distinct_artists_by_norm[norm] = {
+            na for _, s, _ in entries if (na := _norm_artist(s.get("artist")))
+        }
+
+    for target_game, target_song, own_aliases in snapshots:
+        norm = target_song.get("norm_title") or normalize_title(target_song.get("title"))
+        target_artist = _norm_artist(target_song.get("artist"))
+        has_artist_conflict = len(distinct_artists_by_norm.get(norm, set())) > 1
+        inherited_groups: list[tuple[list[str], bool]] = []
+        for src_game, src_song, src_aliases in by_norm.get(norm, ()):
+            if src_game == target_game or not src_aliases:
+                continue
+            if has_artist_conflict or len(norm) <= 3:
+                src_artist = _norm_artist(src_song.get("artist"))
+                if not target_artist or not src_artist or target_artist != src_artist:
+                    continue
+            inherited_groups.append((src_aliases, True))
+        if inherited_groups:
+            target_song["aliases"] = sanitize_and_merge_aliases(
+                str(target_song.get("title") or ""),
+                (own_aliases, False),
+                *inherited_groups,
+            )

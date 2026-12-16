@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from core.leaderboard import (
+    parse_chuni_rank_args,
     parse_constant_filter,
     query_chuni_rate_rank,
     resolve_rank_limit,
@@ -248,6 +249,30 @@ class TestLeaderboard(unittest.TestCase):
         self.assertEqual(resolve_rank_limit("14+ 鸟加率前50", 50, 10), 30)
         # requested_limit <= 0 时即使原话提了数量也遵守面板配置
         self.assertEqual(resolve_rank_limit("14+ 鸟加率前20", 0, 10), 10)
+
+    def test_parse_constant_range_and_cmd_args(self) -> None:
+        r = parse_constant_filter("14.7-14.9")
+        self.assertEqual(r["mode"], "range")
+        self.assertEqual(r["label"], "14.7–14.9")
+        with self.assertRaises(ValueError):
+            parse_constant_filter("15.0-14.0")
+
+        p1 = parse_chuni_rank_args("14.7 最高 15", default_metric="sss", default_limit=10)
+        self.assertEqual(p1, {"constant": "14.7", "metric": "sss", "order": "desc", "difficulty": "", "limit": 15})
+
+        p2 = parse_chuni_rank_args("14+ 最低 ult 20", default_metric="sss_plus", default_limit=10)
+        self.assertEqual(p2, {"constant": "14+", "metric": "sss_plus", "order": "asc", "difficulty": "ult", "limit": 20})
+
+        p3 = parse_chuni_rank_args("１４．７－１４．９ sss+ 低 8", default_metric="sss", default_limit=10)
+        self.assertEqual(p3, {"constant": "14.7-14.9", "metric": "sss_plus", "order": "asc", "difficulty": "", "limit": 8})
+
+        p4 = parse_chuni_rank_args("14 5", default_metric="sss", default_limit=10)
+        self.assertEqual(p4, {"constant": "14", "metric": "sss", "order": "desc", "difficulty": "", "limit": 5})
+
+        with self.assertRaises(ValueError):
+            parse_chuni_rank_args("", default_metric="sss", default_limit=10)
+        with self.assertRaises(ValueError):
+            parse_chuni_rank_args("14+ unknown_tok", default_metric="sss", default_limit=10)
 
 
 if __name__ == "__main__":

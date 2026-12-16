@@ -140,7 +140,7 @@ class TestQuery(unittest.TestCase):
         self.assertIn("偏难/疑似诈称", res_chu)
 
         res_jp = search_songs(self.catalog, "JP New Song")
-        self.assertIn("日服未配信", res_jp)
+        self.assertIn("仅日服", res_jp)
         self.assertIn("日服定数 14.4", res_jp)
 
     def test_search_not_found(self) -> None:
@@ -191,8 +191,9 @@ class TestQuery(unittest.TestCase):
         self.assertIn("OldSong0[SD MAS 14.7] 100.6500% AP+/FDX (318) [已满RA封顶]", summary)
         self.assertIn("【封顶铁律，绝不可编造】", summary)
         self.assertIn("绝不存在 100.7%/100.8% 才封顶的说法", summary)
-        self.assertIn("title 严禁带玩家昵称或 ID", summary)
-        self.assertIn("chumai_render_review_card", summary)
+        self.assertNotIn("chumai_render_review_card", summary)
+        self.assertNotIn("锐评", summary)
+        self.assertNotIn("强制出图", summary)
 
     def test_summarize_chunithm_profile(self) -> None:
         player = {"name": "ChuPlayer", "rating": 16.45, "over_power": 125000.5}
@@ -259,8 +260,9 @@ class TestQuery(unittest.TestCase):
         self.assertIn("ChuOld0[MAS 14.3] 1009200 ALLJUSTICECRITICAL (16.65) [已满RA封顶]", summary)
         self.assertIn("【封顶铁律，绝不可编造】", summary)
         self.assertIn("中二只要 ≥ 1,009,000（鸟加）即彻底封顶（+2.15）", summary)
-        self.assertIn("title 严禁带玩家昵称或 ID", summary)
-        self.assertIn("chumai_render_review_card", summary)
+        self.assertNotIn("chumai_render_review_card", summary)
+        self.assertNotIn("锐评", summary)
+        self.assertNotIn("强制出图", summary)
 
     def test_summarize_chunithm_selections_never_mixed_into_n20(self) -> None:
         player = {"name": "NoNewPlayer", "rating": 15.50}
@@ -376,8 +378,9 @@ class TestQuery(unittest.TestCase):
         self.assertIn("HardBoss", mai_summary)
         self.assertIn("AvgBeater", mai_summary)
         self.assertIn("WaterScore", mai_summary)
-        self.assertIn("==核心曲名/定数/推分收益==", mai_summary)
-        self.assertIn("严禁写「综上所述", mai_summary)
+        self.assertNotIn("==核心曲名/定数/推分收益==", mai_summary)
+        self.assertNotIn("chumai_render_review_card", mai_summary)
+        self.assertNotIn("锐评", mai_summary)
 
         chu_summary = summarize_chunithm_profile(
             {"name": "P2", "rating": 16.5},
@@ -395,7 +398,9 @@ class TestQuery(unittest.TestCase):
         self.assertIn("鸟率22.0%", chu_summary)
         self.assertIn("ChuHard", chu_summary)
         self.assertIn("ChuWater", chu_summary)
-        self.assertIn("==核心曲名/定数/推分收益==", chu_summary)
+        self.assertNotIn("==核心曲名/定数/推分收益==", chu_summary)
+        self.assertNotIn("chumai_render_review_card", chu_summary)
+        self.assertNotIn("锐评", chu_summary)
         self.assertNotIn("逆诈称", chu_summary)
 
     def test_build_profile_card_data_maimai_and_chunithm_s10(self) -> None:
@@ -465,6 +470,32 @@ class TestQuery(unittest.TestCase):
         self.assertTrue(any("S10候补" in it["tags"] for it in chu_push["items"]))
         self.assertTrue(any("进B30" in " ".join(it["tags"]) for it in chu_push["items"]))
         self.assertTrue(all("AJ" not in it["reason"] for it in chu_push["items"]))
+
+    def test_mai_pool_floors_float_dx_rating_before_sum(self) -> None:
+        from core.query import _mai_chart_rating, _summarize_mai_pool
+
+        charts = [
+            {"song_id": 1, "song_name": "A", "type": "dx", "level_index": 3, "achievements": 100.5, "dx_rating": 310.6656},
+            {"song_id": 2, "song_name": "B", "type": "dx", "level_index": 3, "achievements": 100.5, "dx_rating": 310.6656},
+            {"song_id": 3, "song_name": "C", "type": "dx", "level_index": 3, "achievements": 100.5, "level_value": 13.8},
+        ]
+        self.assertEqual(_mai_chart_rating(charts[0]), 310)
+        self.assertEqual(_mai_chart_rating(charts[2]), 310)
+        self.assertEqual(_mai_chart_rating({"dx_rating": 309.9999999999}), 309)
+        _, _, total = _summarize_mai_pool("旧曲 B35", charts, {})
+        self.assertEqual(total, 930)
+
+    def test_chu_pool_and_card_avg_truncated_to_two_decimals(self) -> None:
+        from core.query import _summarize_chu_pool, build_profile_card_data
+
+        b30 = [{"id": i, "song_name": f"S{i}", "level_index": 3, "score": 1007500, "rating": 14.01 if i < 29 else 14.00} for i in range(30)]
+        lines, avg_ra, _ = _summarize_chu_pool("旧曲 B30", b30, {})
+        self.assertEqual(avg_ra, 14.00)
+        self.assertIn("合计 420.29 | 均单曲 14.00", lines[0])
+
+        card = build_profile_card_data("chunithm", {"name": "AvgFloor", "rating": 14.00}, {"bests": b30, "new_bests": [], "selections": []}, catalog=self.catalog)
+        b30_stat = dict(card["stats"]).get("B30 旧曲均值", "")
+        self.assertTrue(b30_stat.startswith("14.00 "))
 
 
 if __name__ == "__main__":

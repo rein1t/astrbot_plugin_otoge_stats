@@ -4,19 +4,31 @@
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 from typing import Any
 
 from .parsers import normalize_title
 from .rating import (
+    _floor_fraction,
+    _floor_rating_sum,
     chunithm_push_candidates,
     chunithm_s10_to_b30_candidates,
+    floor_int,
+    floor_n,
     maimai_push_candidates,
+    maimai_single_rating,
     resolve_chart_const,
     safe_num as _safe_num,
 )
 
+_GAME_LABELS = {"maimai": "舞萌", "chunithm": "中二", "ongeki": "音击"}
+
 _GAME_ALIAS = {
+    "ongeki": "ongeki",
+    "geki": "ongeki",
+    "音击": "ongeki",
     "auto": "auto",
+    "all": "auto",
     "": "auto",
     "maimai": "maimai",
     "mai": "maimai",
@@ -31,6 +43,7 @@ _GAME_ALIAS = {
 }
 
 _DIFF_ALIAS = {
+    "lunatic": 4,
     "bas": 0,
     "basic": 0,
     "绿": 0,
@@ -69,6 +82,8 @@ def _resolve_diff(difficulty: str) -> int | None:
 def _match_song_tier(song: dict[str, Any], raw_q: str, norm_q: str, q_int: int | None) -> int | None:
     sid = song.get("id")
     game = song.get("game")
+    if raw_q == str(song.get("arcade_id") or "") or (isinstance(sid, str) and raw_q.casefold() == sid.casefold()):
+        return 0
     if q_int is not None and sid is not None:
         if sid == q_int or (game == "maimai" and sid < 10000 and sid + 10000 == q_int):
             return 0
@@ -117,10 +132,10 @@ def _format_notes_brief(notes: dict[str, Any] | None, game: str) -> str:
 
 def _format_song_detail(song: dict[str, Any], diff_filter: int | None) -> str:
     game = song.get("game", "maimai")
-    game_tag = "舞萌DX" if game == "maimai" else "中二节奏"
+    game_tag = "音击" if game == "ongeki" else "舞萌DX" if game == "maimai" else "中二节奏"
     sid = song.get("id")
     id_str = f"ID:{sid}" if sid is not None else "仅日服"
-    jp_tag = " [日服未配信]" if song.get("jp_only") else ""
+    jp_tag = " [仅日服]" if song.get("jp_only") else ""
     header = f"【{game_tag}】{song.get('title')} ({id_str}){jp_tag}"
 
     meta_parts = []
@@ -128,6 +143,8 @@ def _format_song_detail(song: dict[str, Any], diff_filter: int | None) -> str:
         meta_parts.append(f"曲师:{song['artist']}")
     if song.get("bpm"):
         meta_parts.append(f"BPM:{song['bpm']}")
+    if song.get("version"):
+        meta_parts.append(f"版本:{song['version']}")
     aliases = song.get("aliases") or []
     if aliases:
         meta_parts.append(f"别名:{'/'.join(str(a) for a in aliases[:4])}")
@@ -150,6 +167,10 @@ def _format_song_detail(song: dict[str, Any], diff_filter: int | None) -> str:
         const_str = f"{cn_const:.1f}" if cn_const is not None else "国服未配信"
 
         seg = [f"- {prefix}{d_name} Lv.{lv} (国服定数:{const_str})"]
+        if game == "ongeki":
+            seg = [f"- {d_name} Lv.{lv}"]
+            if c.get("bells") is not None:
+                seg.append(f"Bell:{c['bells']}")
         if c.get("jp_diff_label"):
             seg.append(c["jp_diff_label"])
 
@@ -183,7 +204,7 @@ def _format_song_detail(song: dict[str, Any], diff_filter: int | None) -> str:
 
 
 def search_songs(
-    catalog: dict[str, list[dict[str, Any]]] | list[dict[str, Any]],
+    catalog: dict[str, Any] | list[dict[str, Any]],
     query: str,
     game: str = "auto",
     difficulty: str = "",
@@ -197,43 +218,53 @@ def search_songs(
     target_game = _resolve_game(game)
     diff_filter = _resolve_diff(difficulty)
     norm_q = normalize_title(raw_q)
-    q_int = int(raw_q) if raw_q.isdigit() else None
+    q_int = int(raw_q) if raw_q.isascii() and raw_q.isdigit() else None
 
     pool: list[dict[str, Any]] = []
     if isinstance(catalog, dict):
-        if target_game in ("auto", "maimai"):
-            pool.extend(catalog.get("maimai") or [])
-        if target_game in ("auto", "chunithm"):
-            pool.extend(catalog.get("chunithm") or [])
+        for key in _GAME_LABELS if target_game == "auto" else (target_game,):
+            pool.extend(catalog.get(key) or [])
     elif isinstance(catalog, list):
         for s in catalog:
             if target_game == "auto" or s.get("game") == target_game:
                 pool.append(s)
 
     if not pool:
-        return "本地曲库尚未加载或为空，请稍后重试或使用 /chumai_refresh 刷新缓存。"
+        return "本地曲库尚未加载或为空，请稍后重试或使用 /refresh 刷新缓存。"
 
-    scored: list[tuple[int, int, int, dict[str, Any]]] = []
+    scored: list[tuple[int, int, int, int, int, dict[str, Any]]] = []
     for song in pool:
         tier = _match_song_tier(song, raw_q, norm_q, q_int)
         if tier is not None:
+            sid = song.get("id")
+            matched_num_id = q_int is not None and sid is not None and (
+                sid == q_int or (song.get("game") == "maimai" and isinstance(sid, int) and sid < 10000 and sid + 10000 == q_int)
+            )
+            is_exact_id = 0 if (
+                tier == 0
+                and (matched_num_id or str(song.get("arcade_id") or "").lower() != str(song.get("title") or "").lower())
+            ) else 1
+            has_diff = 0 if (
+                diff_filter is None
+                or any(c.get("difficulty") == diff_filter for c in (song.get("charts") or []))
+            ) else 1
             jp_rank = 1 if song.get("jp_only") else 0
             title_len = len(str(song.get("title") or ""))
-            scored.append((tier, jp_rank, title_len, song))
+            scored.append((is_exact_id, has_diff, tier, jp_rank, title_len, song))
 
     if not scored:
-        scope = "舞萌/中二" if target_game == "auto" else ("舞萌" if target_game == "maimai" else "中二")
+        scope = "/".join(_GAME_LABELS.values()) if target_game == "auto" else _GAME_LABELS[target_game]
         return f"在{scope}曲库中未找到与「{raw_q}」匹配的曲目。"
 
-    scored.sort(key=lambda x: (x[0], x[1], x[2]))
-    matches = [x[3] for x in scored[: max(1, limit)]]
+    scored.sort(key=lambda x: (x[0], x[1], x[2], x[3], x[4]))
+    matches = [x[5] for x in scored[: max(1, limit)]]
 
     if len(matches) == 1:
         return _format_song_detail(matches[0], diff_filter)
 
     cand_lines = [f"共命中多个候选（展示前 {len(matches)} 首，并展开第 1 首）："]
     for idx, s in enumerate(matches, start=1):
-        g_label = "舞萌" if s.get("game") == "maimai" else "中二"
+        g_label = _GAME_LABELS.get(s.get("game"), "")
         sid = s.get("id")
         id_tag = f"#{sid}" if sid is not None else "日服"
         jp_tag = "[日服]" if s.get("jp_only") else ""
@@ -321,11 +352,15 @@ def _lookup_chart_stats(
     return stats_index.get((sid_int, d_int))
 
 
-def _mai_chart_rating(c: dict[str, Any]) -> float:
+def _mai_chart_rating(c: dict[str, Any], const_index: dict[tuple, float] | None = None) -> int:
     for k in ("dx_rating", "rating", "ra"):
         if c.get(k) is not None and c.get(k) != "":
-            return _safe_num(c.get(k), 0.0)
-    return 0.0
+            return floor_int(c.get(k))
+    const = resolve_chart_const(c, "maimai", const_index or {})
+    ach = _safe_num(c.get("achievements"), 0.0)
+    if const > 0 and ach > 0:
+        return maimai_single_rating(const, ach)
+    return 0
 
 
 def _mai_chart_line(c: dict[str, Any], const_index: dict[tuple, float] | None = None) -> str:
@@ -354,7 +389,7 @@ def _summarize_mai_pool(
     if not charts:
         return [f"【{label}】暂无上榜曲目"], 0.0, 0
 
-    total = total_override if total_override and total_override > 0 else int(sum(_mai_chart_rating(c) for c in charts))
+    total = total_override if total_override and total_override > 0 else sum(_mai_chart_rating(c, const_index) for c in charts)
     avg_ra = total / len(charts)
     avg_ach = sum(_safe_num(c.get("achievements")) for c in charts) / len(charts)
     sorted_c = sorted(charts, key=_mai_chart_rating, reverse=True)
@@ -481,7 +516,6 @@ def summarize_maimai_profile(
         *b15_lines,
         *quality_lines,
         "【封顶铁律，绝不可编造】舞萌只要 ≥ 100.5000%（鸟加）单曲 RA 即 100% 彻底封顶（100.5000% 与 100.9999% 拿的 RA 完全一样，绝不存在 100.7%/100.8% 才封顶的说法！）；中二只要 ≥ 1,009,000（鸟加）即彻底封顶（+2.15）。凡带 `[已满RA封顶]` 标记的曲目严禁说它『没咬住/没封顶/还能推分』，也严禁建议刷 AP/AJ 涨分！旧曲 B35 与新曲 B15 必须分开点评。\n"
-        "强制出图指令：严禁将锐评直接输出为大段纯文字！你必须在下一轮立即调用 chumai_render_review_card(title=\"舞萌 DX B50 锐评\", markdown_body=..., summary=..., game=\"maimai\")，其中 title 严禁带玩家昵称或 ID；把排版清晰的 Markdown 锐评（使用 ## 小标题、**重点加粗**、==核心曲名/定数/推分收益== 批注红高亮、- 分点列表）渲染为卡片图片发出，并顺手传入 summary（≤35 字的一句话神总结，将展示在底部蓝框）；严禁写「综上所述 / 首先 / 其次 / 总而言之」等报告腔，必须像真机厅高手一样直接点名曲目犀利点评；等工具返回图片已发送后，只需用 1–2 句简短口语气泡收尾，绝不把长文再重复打一遍。",
     ]
     return "\n".join(lines)
 
@@ -508,8 +542,9 @@ def _summarize_chu_pool(
     if not charts:
         return [f"【{label}】暂无上榜曲目"], 0.0, 0.0
 
-    sum_ra = sum(_safe_num(c.get("rating")) for c in charts)
-    avg_ra = sum_ra / len(charts)
+    ratings = [_safe_num(c.get("rating")) for c in charts]
+    sum_ra = _floor_fraction(sum((Fraction(str(v)) for v in ratings), Fraction()), 2)
+    avg_ra = _floor_rating_sum(ratings, len(charts), len(charts), 2)
     avg_sc = sum(_safe_num(c.get("score")) for c in charts) / len(charts)
     sorted_c = sorted(charts, key=lambda x: _safe_num(x.get("rating")), reverse=True)
     max_ra = _safe_num(sorted_c[0].get("rating"))
@@ -649,7 +684,6 @@ def summarize_chunithm_profile(
         *s10_lines,
         *quality_lines,
         "【封顶铁律，绝不可编造】舞萌只要 ≥ 100.5000%（鸟加）单曲 RA 即 100% 彻底封顶（100.5000% 与 100.9999% 拿的 RA 完全一样，绝不存在 100.7%/100.8% 才封顶的说法！）；中二只要 ≥ 1,009,000（鸟加）即彻底封顶（+2.15）。凡带 `[已满RA封顶]` 标记的曲目严禁说它『没咬住/没封顶/还能推分』，也严禁建议刷 AP/AJ 涨分！B30/N20/S10 必须分开点评，优先提 S10 中能顶进 B30 的潜力曲。\n"
-        "强制出图指令：严禁将锐评直接输出为大段纯文字！你必须在下一轮立即调用 chumai_render_review_card(title=\"中二节奏 B30+N20 锐评\", markdown_body=..., summary=..., game=\"chunithm\")，其中 title 严禁带玩家昵称或 ID；把排版清晰的 Markdown 锐评（使用 ## 小标题、**重点加粗**、==核心曲名/定数/推分收益== 批注红高亮、- 分点列表）渲染为卡片图片发出，并顺手传入 summary（≤35 字的一句话神总结，将展示在底部蓝框）；严禁写「综上所述 / 首先 / 其次 / 总而言之」等报告腔，必须像真机厅高手一样直接点名曲目犀利点评；等工具返回图片已发送后，只需用 1–2 句简短口语气泡收尾，绝不把长文再重复打一遍。",
     ]
     return "\n".join(lines)
 
@@ -1003,8 +1037,8 @@ def build_profile_card_data(
     const_index = _build_const_index(catalog, "chunithm")
     stats_index = _build_stats_index(catalog, "chunithm")
 
-    b30_avg_ra = sum(_safe_num(c.get("rating")) for c in b30) / len(b30) if b30 else 0.0
-    n20_avg_ra = sum(_safe_num(c.get("rating")) for c in n20) / len(n20) if n20 else 0.0
+    b30_avg_ra = _floor_rating_sum([_safe_num(c.get("rating")) for c in b30], len(b30), len(b30), 2) if b30 else 0.0
+    n20_avg_ra = _floor_rating_sum([_safe_num(c.get("rating")) for c in n20], len(n20), len(n20), 2) if n20 else 0.0
     b30_floor_ra = min((_safe_num(c.get("rating")) for c in b30), default=0.0)
     old_new_str = f"B30 {b30_avg_ra:.2f} / N20 {n20_avg_ra:.2f}"
 

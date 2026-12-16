@@ -1,10 +1,10 @@
-name: "astrbot_plugin_chumai_stats"
-display_name: "舞萌中二音游情报与锐评"
+name: "astrbot_plugin_otoge_stats"
+display_name: "音游统计信息"
 author: "in1t"
 version: "1.0.0"
-repo: "https://gitee.com/in1t1a1/astrbot_plugin_chumai_stats"
-desc: "集成落雪（LXNS）、水鱼（Diving-Fish）、otoge-db 日服数据库与 chunirec 统计数据的舞萌 DX / 中二节奏查歌、定数对比、诈称判定与玩家 B50 实力画像插件，专为 LLM 音游锐评与推分建议提供高密度上下文。"
-short_desc: "舞萌 DX & 中二节奏查歌（含日服升降定数/诈称判定）与 B50 实力画像"
+repo: "https://github.com/rein1t/astrbot_plugin_otoge_stats"
+desc: "音游统计信息"
+short_desc: "音游统计信息"
 astrbot_version: ">=4.29.0"
 support_platforms:
   - aiocqhttp
@@ -13,5 +13,7 @@ tags:
   - 音游
   - maimai
   - chunithm
+  - ongeki
   - 舞萌
   - 中二节奏
+  - 音击

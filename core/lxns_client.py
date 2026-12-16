@@ -10,12 +10,39 @@ from typing import Any
 
 import aiohttp
 
+from .extra_catalog import EXTRA_GAMES
+from .iidx_catalog import IIDX_TACHI_FILES
+
+ARCADE_COVER_BASE = "https://dp4p6x0xfi5o9.cloudfront.net"
+
 LXNS_BASE = "https://maimai.lxns.net/api/v0"
+SEGA_TACHI_SOURCES = {
+    "ongeki": ("tachi_ongeki_songs", "tachi_ongeki_charts"),
+    "chunithm": ("tachi_chu_songs", "tachi_chu_charts"),
+    "maimai": ("tachi_mai_songs", "tachi_mai_charts"),
+}
+_SEGA_TACHI_FILES = {
+    key: f"{kind}-{name}.json"
+    for game, name in (("ongeki", "ongeki"), ("chunithm", "chunithm"), ("maimai", "maimaidx"))
+    for key, kind in zip(SEGA_TACHI_SOURCES[game], ("songs", "charts"))
+}
 URLS = {
+    **{key: f"https://fastly.jsdelivr.net/gh/zkldi/Tachi@main/db/seeds/{name}"
+       for key, name in (IIDX_TACHI_FILES | _SEGA_TACHI_FILES).items()},
+    "iidx_textage_titles": "https://textage.cc/score/titletbl.js",
+    "iidx_textage_data": "https://textage.cc/score/datatbl.js",
     "lxns_mai_songs": f"{LXNS_BASE}/maimai/song/list?notes=true",
     "lxns_mai_aliases": f"{LXNS_BASE}/maimai/alias/list",
+    "yuzu_mai_aliases": "https://www.yuzuchan.moe/api/maimaidx/maimaidxalias",
+    "gcm_mai_aliases_en": "https://fastly.jsdelivr.net/gh/lomotos10/GCM-bot@main/data/aliases/en/maimai.tsv",
+    "gcm_mai_aliases_ja": "https://fastly.jsdelivr.net/gh/lomotos10/GCM-bot@main/data/aliases/ja/maimai.tsv",
     "lxns_chu_songs": f"{LXNS_BASE}/chunithm/song/list",
     "lxns_chu_aliases": f"{LXNS_BASE}/chunithm/alias/list",
+    "community_chu_aliases": "https://fastly.jsdelivr.net/gh/AmethystTim/chunithm-alias@master/alias.json",
+    "gcm_chu_aliases_en": "https://fastly.jsdelivr.net/gh/lomotos10/GCM-bot@main/data/aliases/en/chuni.tsv",
+    "gcm_chu_aliases_ja": "https://fastly.jsdelivr.net/gh/lomotos10/GCM-bot@main/data/aliases/ja/chuni.tsv",
+    "gcm_geki_aliases_en": "https://fastly.jsdelivr.net/gh/lomotos10/GCM-bot@main/data/aliases/en/ongeki.tsv",
+    "gcm_geki_aliases_ja": "https://fastly.jsdelivr.net/gh/lomotos10/GCM-bot@main/data/aliases/ja/ongeki.tsv",
     "df_mai_stats": "https://www.diving-fish.com/api/maimaidxprober/chart_stats",
     "df_chu_music": "https://www.diving-fish.com/api/chunithmprober/music_data",
     "df_mai_player": "https://www.diving-fish.com/api/maimaidxprober/query/player",
@@ -25,10 +52,50 @@ URLS = {
     "chunirec_exp": "https://chunirec.net/stat/records/exp",
     "chunirec_mas": "https://chunirec.net/stat/records/mas",
     "chunirec_ult": "https://chunirec.net/stat/records/ult",
+    # zetaraku/arcade-songs 统一主曲库及原尺寸曲绘源
+    "arcade_mai": "https://dp4p6x0xfi5o9.cloudfront.net/maimai/data.json",
+    "arcade_chu": "https://dp4p6x0xfi5o9.cloudfront.net/chunithm/data.json",
+    "arcade_geki": f"{ARCADE_COVER_BASE}/ongeki/data.json",
+    **{f"arcade_{game}": f"{ARCADE_COVER_BASE}/{game}/data.json" for game in EXTRA_GAMES},
+    **{f"tachi_{game}": f"https://fastly.jsdelivr.net/gh/zkldi/Tachi@main/db/seeds/songs-{game}.json"
+       for game in ("sdvx", "jubeat")},
+    "taiko_wiki": "https://taiko.wiki/api/song",
+    "taiko_ese_aliases": "https://fastly.jsdelivr.net/gh/OurTaiko/ESEHelper@master/alias.json",
 }
 
+FALLBACK_URLS: dict[str, str] = {
+    **{key: f"https://raw.githubusercontent.com/zkldi/Tachi/main/db/seeds/{name}"
+       for key, name in IIDX_TACHI_FILES.items()},
+    "gcm_mai_aliases_en": "https://raw.githubusercontent.com/lomotos10/GCM-bot/main/data/aliases/en/maimai.tsv",
+    "gcm_mai_aliases_ja": "https://raw.githubusercontent.com/lomotos10/GCM-bot/main/data/aliases/ja/maimai.tsv",
+    "community_chu_aliases": "https://raw.githubusercontent.com/AmethystTim/chunithm-alias/master/alias.json",
+    "gcm_chu_aliases_en": "https://raw.githubusercontent.com/lomotos10/GCM-bot/main/data/aliases/en/chuni.tsv",
+    "gcm_chu_aliases_ja": "https://raw.githubusercontent.com/lomotos10/GCM-bot/main/data/aliases/ja/chuni.tsv",
+    "gcm_geki_aliases_en": "https://raw.githubusercontent.com/lomotos10/GCM-bot/main/data/aliases/en/ongeki.tsv",
+    "gcm_geki_aliases_ja": "https://raw.githubusercontent.com/lomotos10/GCM-bot/main/data/aliases/ja/ongeki.tsv",
+}
+
+MIRROR_URLS = {
+    key: (URLS[key].replace("fastly.jsdelivr.net", "cdn.jsdelivr.net"), raw)
+    for key, raw in {
+        **{key: f"https://raw.githubusercontent.com/zkldi/Tachi/main/db/seeds/{name}"
+           for key, name in _SEGA_TACHI_FILES.items()},
+        "tachi_sdvx": "https://raw.githubusercontent.com/zkldi/Tachi/main/db/seeds/songs-sdvx.json",
+        "tachi_jubeat": "https://raw.githubusercontent.com/zkldi/Tachi/main/db/seeds/songs-jubeat.json",
+        "taiko_ese_aliases": "https://raw.githubusercontent.com/OurTaiko/ESEHelper/master/alias.json",
+    }.items()
+}
+
+# 部分 CDN 会拒绝非浏览器 UA，统一使用标准浏览器标识
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+)
+
 DEFAULT_HEADERS = {
-    "User-Agent": "astrbot_plugin_chumai_stats/1.0.0",
+    "User-Agent": BROWSER_USER_AGENT,
+    "Accept": "application/json,text/html,image/*,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     "Accept-Encoding": "gzip, deflate",
 }
 
@@ -99,9 +166,11 @@ def _normalize_df_chu_chart(c: dict[str, Any]) -> dict[str, Any]:
         sid = c.get("id") if c.get("id") is not None else c.get("song_id")
     ra = c.get("ra") if c.get("ra") is not None else c.get("rating")
     fc = c.get("fc") if c.get("fc") is not None else c.get("full_combo", "")
+    artist = c.get("artist") if c.get("artist") not in (None, "") else c.get("artistName", "")
     return {
         "id": sid,
         "song_name": str(c.get("title") or c.get("song_name") or ""),
+        "artist": str(artist or ""),
         "level_index": c.get("level_index"),
         "ds": c.get("ds"),
         "level": str(c.get("level") or ""),
@@ -181,6 +250,22 @@ class ChumaiHttpClient:
             if resp.status >= 400:
                 raise LxnsApiError(resp.status, f"请求 {url} 失败：HTTP {resp.status}")
             return await resp.json(content_type=None)
+
+    async def fetch_iidx_bytes(self, url: str) -> bytes:
+        """Download IIDX sources with gzip and retry transient network failures once."""
+        session = await self._get_session()
+        timeout = aiohttp.ClientTimeout(total=120, connect=20, sock_read=60)
+        headers = {**DEFAULT_HEADERS, "Accept-Encoding": "gzip"}
+        for attempt in range(2):
+            try:
+                async with session.get(url, headers=headers, timeout=timeout, auto_decompress=True) as resp:
+                    if resp.status >= 400:
+                        raise LxnsApiError(resp.status, f"请求 {url} 失败：HTTP {resp.status}")
+                    return await resp.read()
+            except (TimeoutError, asyncio.TimeoutError, aiohttp.ClientError):
+                if attempt == 1:
+                    raise
+                await asyncio.sleep(1)
 
     async def fetch_text(self, url: str) -> str:
         session = await self._get_session()

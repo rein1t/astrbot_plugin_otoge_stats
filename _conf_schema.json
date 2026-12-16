@@ -11,21 +11,68 @@
     "default": "",
     "hint": "选填；不填时水鱼公开 B50 接口仍可查未设隐私的 QQ，填写后支持更全权限。"
   },
+  "rinnet_protocol": {
+    "description": "RinNET 查询协议",
+    "type": "string",
+    "options": ["game", "portal"],
+    "labels": ["游戏端直连协议（推荐，免登录）", "Portal 网页 JWT 接口（兼容）"],
+    "default": "game"
+  },
+  "rinnet_api_base": {
+    "description": "RinNET 基础地址（留空禁用）",
+    "type": "string",
+    "default": "http://aqua.naominet.live",
+    "hint": "游戏端直连使用 http://aqua.naominet.live；Portal 模式请改为 https://portal.naominet.live。"
+  },
+  "rinnet_aimedb_port": {
+    "description": "RinNET AimeDB TCP 端口（仅游戏端直连）",
+    "type": "int",
+    "default": 22345,
+    "slider": {"min": 1, "max": 65535, "step": 1}
+  },
+  "rinnet_username": {
+    "description": "仅 Portal 模式（可选）：RinNET 登录用户名/邮箱（用于自动登录获取 JWT）",
+    "type": "string",
+    "default": ""
+  },
+  "rinnet_password": {
+    "description": "仅 Portal 模式（可选）：RinNET 登录密码",
+    "type": "string",
+    "default": ""
+  },
+  "rinnet_access_token": {
+    "description": "仅 Portal 模式（可选）：RinNET JWT Access Token",
+    "type": "string",
+    "default": ""
+  },
+  "rinnet_refresh_token": {
+    "description": "仅 Portal 模式（可选）：RinNET JWT Refresh Token（401 时自动刷新）",
+    "type": "string",
+    "default": ""
+  },
   "default_game": {
     "description": "默认查询游戏",
     "type": "string",
     "options": [
       "auto",
       "maimai",
-      "chunithm"
+      "chunithm",
+      "ongeki"
     ],
     "labels": [
       "自动识别（推荐）",
       "舞萌 DX (maimai)",
-      "中二节奏 (CHUNITHM)"
+      "中二节奏 (CHUNITHM)",
+      "音击 (ONGEKI)"
     ],
     "default": "auto",
     "hint": "当未指定游戏时，查歌默认检索的游戏范围。"
+  },
+  "jacket_auto_sync": {
+    "description": "启动与刷新时后台增量下载六游原尺寸曲绘",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后会在启动与曲库刷新时后台增量下载舞萌、中二、音击、SDVX、jubeat、Groove Coaster 的 arcade-songs 原尺寸曲绘，跳过已有高清文件；太鼓达人无需同步。"
   },
   "cache_refresh_hours": {
     "description": "曲库缓存自动刷新间隔（小时）",
@@ -71,11 +118,5 @@
     },
     "default": 15,
     "hint": "拉取外部曲库或查询玩家成绩时的 HTTP 超时秒数。"
-  },
-  "roast_provider_id": {
-    "description": "独立锐评生成模型（使用 Sunny 风格独立写锐评，留空则用默认主模型）",
-    "type": "string",
-    "_special": "select_provider",
-    "default": ""
   }
 }

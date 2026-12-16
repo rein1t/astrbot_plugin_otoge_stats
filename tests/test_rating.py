@@ -33,6 +33,32 @@ class TestRating(unittest.TestCase):
         self.assertEqual(maimai_single_rating(14.0, 80.0), 152)   # 14.0 * 0.80 * 13.6 = 152.32 -> 152
         self.assertEqual(maimai_single_rating(0.0, 100.0), 0)
 
+        # 13.8 鸟加与临界系数精确取整校验
+        self.assertEqual(maimai_single_rating(13.8, 100.5), 310)
+        self.assertEqual(maimai_single_rating(13.8, 100.8540), 310)
+        self.assertEqual(maimai_single_rating(13.8, 100.4999), 307)
+        self.assertEqual(maimai_single_rating(13.9, 100.5), 312)
+        self.assertEqual(maimai_single_rating(14.2, 100.5), 319)
+        self.assertEqual(maimai_single_rating(14.0, 99.9999), 299)  # 14 * 0.999999 * 21.4 = 299.5997 -> 299
+        self.assertEqual(maimai_single_rating(14.0, 98.9999), 285)  # 14 * 0.989999 * 20.6 = 285.5157 -> 285
+        self.assertEqual(maimai_single_rating(14.0, 96.9999), 239)  # 14 * 0.969999 * 17.6 = 239.0077 -> 239
+        self.assertEqual(maimai_single_rating(14.0, 79.9999), 143)  # 14 * 0.799999 * 12.8 = 143.3598 -> 143
+
+    def test_chunithm_low_score_800k_breakpoint(self) -> None:
+        const = 14.3
+        self.assertEqual(chunithm_single_rating(const, 500000), 0.0)
+        self.assertEqual(chunithm_single_rating(const, 800000), 4.65)  # (14.3 - 5) / 2 = 4.65
+        self.assertEqual(chunithm_single_rating(const, 650000), 2.32)  # 4.65 * 0.5 = 2.325 -> 2.32
+        self.assertEqual(chunithm_single_rating(const, 850000), 6.97)  # (4.65 + 9.30) / 2 = 6.975 -> 6.97
+
+    def test_floor_int_strict_without_epsilon_bias(self) -> None:
+        from core.rating import floor_int
+
+        self.assertEqual(floor_int(309.9999999999), 309)
+        self.assertEqual(floor_int(310.0), 310)
+        self.assertEqual(floor_int("310.6656"), 310)
+        self.assertEqual(floor_int("309.999999999999999999999"), 309)
+
     def test_maimai_push_candidates_excludes_capped(self) -> None:
         charts = [
             {"song_id": 1, "song_name": "CappedSong", "type": "dx", "level_index": 3, "level_value": 14.9, "achievements": 100.65},

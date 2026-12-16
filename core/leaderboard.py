@@ -13,6 +13,7 @@ _CONST_TOLERANCE = 0.001
 _EXACT_CONST_RE = re.compile(r"^(\d{1,2})\.(\d)$")
 _INT_PLUS_RE = re.compile(r"^(\d{1,2})\+$")
 _INT_ONLY_RE = re.compile(r"^(\d{1,2})$")
+_RANGE_CONST_RE = re.compile(r"^(\d{1,2}(?:\.\d|\+)?)\s*[-~～–]\s*(\d{1,2}(?:\.\d|\+)?)$")
 _EXPLICIT_LIMIT_RE = re.compile(
     r"(?:(?:前|倒数\s*(?:前)?)\s*(?:\d+(?!\s*(?:\.\d|\+))|[一二三四五六七八九十两]{1,3}))"
     r"|(?:(?<![a-z0-9])top\s*\d+(?!\s*(?:\.\d|\+)))"
@@ -62,12 +63,41 @@ def _safe_int(val: Any) -> int | None:
         return None
 
 
+def _parse_range_bound(token: str) -> tuple[float, float]:
+    if m_exact := _EXACT_CONST_RE.match(token):
+        val = round(float(f"{m_exact.group(1)}.{m_exact.group(2)}"), 1)
+        return val, val
+    if m_plus := _INT_PLUS_RE.match(token):
+        base = int(m_plus.group(1))
+        return round(base + 0.5, 1), round(base + 0.9, 1)
+    if m_int := _INT_ONLY_RE.match(token):
+        base = int(m_int.group(1))
+        return round(float(base), 1), round(base + 0.4, 1)
+    raise ValueError(f"无法解析定数边界：{token}")
+
+
 def parse_constant_filter(spec: str) -> dict[str, Any]:
-    """解析定数或定数区间字符串（如 13.4、14、14+、14＋），返回匹配边界与展示标签。"""
+    """解析定数或定数区间字符串（如 13.4、14、14+、14.7-14.9），返回匹配边界与展示标签。"""
     raw = str(spec or "").strip()
     norm = unicodedata.normalize("NFKC", raw).strip()
     if not norm:
-        raise ValueError("请提供有效的定数或定数区间，例如 13.4、14 或 14+。")
+        raise ValueError("请提供有效的定数或定数区间，例如 13.4、14、14+ 或 14.7-14.9。")
+
+    m_range = _RANGE_CONST_RE.match(norm)
+    if m_range:
+        low_a, _ = _parse_range_bound(m_range.group(1))
+        _, high_b = _parse_range_bound(m_range.group(2))
+        if low_a <= 0 or high_b <= 0:
+            raise ValueError(f"定数必须大于 0：{raw}")
+        if low_a > high_b:
+            raise ValueError(f"定数区间下限不能大于上限：{raw}")
+        return {
+            "mode": "range",
+            "target": None,
+            "low": low_a - _CONST_TOLERANCE,
+            "high": high_b + _CONST_TOLERANCE,
+            "label": f"{low_a:.1f}–{high_b:.1f}",
+        }
 
     m_exact = _EXACT_CONST_RE.match(norm)
     if m_exact:
@@ -113,7 +143,7 @@ def parse_constant_filter(spec: str) -> dict[str, Any]:
         }
 
     raise ValueError(
-        f"无法解析定数格式「{raw}」，请使用精确一位小数（如 13.4）或整数/加号等级（如 14、14+）。"
+        f"无法解析定数格式「{raw}」，请使用精确一位小数（如 13.4）、等级（如 14、14+）或区间（如 14.7-14.9）。"
     )
 
 
@@ -244,6 +274,7 @@ def query_chuni_rate_rank(
             matched.append(
                 {
                     "song_id": song.get("id"),
+                    "image_name": song.get("image_name") or "",
                     "title": str(song.get("title") or "").strip(),
                     "artist": str(song.get("artist") or "").strip(),
                     "bpm": song.get("bpm"),
@@ -313,4 +344,104 @@ def query_chuni_rate_rank(
         "top_rate": top_rate,
         "median_rate": median_rate,
         "items": items,
+    }
+
+
+_CMD_ORDER_ALIAS = {
+    "最高": "desc",
+    "高": "desc",
+    "易": "desc",
+    "偏易": "desc",
+    "水": "desc",
+    "top": "desc",
+    "desc": "desc",
+    "high": "desc",
+    "正序": "desc",
+    "雅迪": "desc",
+    "最低": "asc",
+    "低": "asc",
+    "难": "asc",
+    "偏难": "asc",
+    "诈称": "asc",
+    "bottom": "asc",
+    "asc": "asc",
+    "low": "asc",
+    "倒序": "asc",
+    "逆序": "asc",
+}
+
+_CMD_METRIC_ALIAS = {
+    "sss": "sss",
+    "鸟": "sss",
+    "鸟率": "sss",
+    "sss+": "sss_plus",
+    "sss_plus": "sss_plus",
+    "sssplus": "sss_plus",
+    "鸟加": "sss_plus",
+    "鸟加率": "sss_plus",
+}
+
+
+def parse_chuni_rank_args(
+    raw_args: str,
+    *,
+    default_metric: str = "sss",
+    default_limit: int = 10,
+    allow_metric_override: bool = True,
+) -> dict[str, Any]:
+    """解析 /鸟率、/鸟加率、/churank 的多参数字符串。"""
+    norm = unicodedata.normalize("NFKC", str(raw_args or "")).strip()
+    tokens = [tok for tok in norm.split() if tok]
+
+    metric = _normalize_metric(default_metric)
+    order = "desc"
+    difficulty = ""
+    constant = ""
+    limit = max(1, min(30, int(default_limit or 10)))
+    int_tokens: list[str] = []
+
+    for tok in tokens:
+        low = tok.lower()
+        if allow_metric_override and low in _CMD_METRIC_ALIAS:
+            metric = _CMD_METRIC_ALIAS[low]
+        elif low in _CMD_ORDER_ALIAS:
+            order = _CMD_ORDER_ALIAS[low]
+        elif low in _DIFF_ALIAS:
+            difficulty = low
+        elif re.fullmatch(r"\d{1,2}", tok):
+            int_tokens.append(tok)
+        elif (
+            _EXACT_CONST_RE.match(tok)
+            or _INT_PLUS_RE.match(tok)
+            or _INT_ONLY_RE.match(tok)
+            or _RANGE_CONST_RE.match(tok)
+        ):
+            if not constant:
+                constant = tok
+            else:
+                raise ValueError(f"重复指定了定数参数「{tok}」。")
+        else:
+            raise ValueError(f"无法识别的参数「{tok}」。")
+
+    if not constant and int_tokens:
+        constant = int_tokens.pop(0)
+    if int_tokens:
+        raw_lim = int(int_tokens.pop(0))
+        if raw_lim <= 0:
+            raise ValueError(f"展示数量必须大于 0：{raw_lim}")
+        limit = max(1, min(30, raw_lim))
+    if int_tokens:
+        raise ValueError(f"多余的数字参数「{int_tokens[0]}」。")
+
+    if not constant:
+        raise ValueError("请指定目标定数或区间，例如 14.7、14+ 或 14.7-14.9。")
+
+    # 提前校验定数合法性
+    parse_constant_filter(constant)
+    return {
+        "constant": constant,
+        "metric": metric,
+        "order": order,
+        "difficulty": difficulty,
+        "limit": limit,
     }

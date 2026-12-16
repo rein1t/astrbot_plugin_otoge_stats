@@ -1,43 +1,152 @@
 # -*- coding: utf-8 -*-
-"""舞萌 DX 与中二节奏精确 Rating 数学计算与推分潜力评估模块（纯函数，无运行时依赖）。"""
+"""舞萌 DX、中二节奏与音击的 Rating 计算和推分评估（纯函数）。"""
 
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 from typing import Any
 
+def floor_n(val: float, digits: int) -> float:
+    """按十进制向下取整，避免浮点乘法让边界值少一档。"""
+    return _floor_fraction(Fraction(str(val)), digits)
+
+
+def floor_int(val: Any) -> int:
+    """按十进制严格向下取整为整数（str/Decimal/Fraction 直接精确解析，不经 float 舍入）。"""
+    if val is None or val == "" or isinstance(val, bool):
+        return 0
+    if isinstance(val, int):
+        return val
+    if isinstance(val, Fraction):
+        return math.floor(val)
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return 0
+        try:
+            f = Fraction(s)
+            return math.floor(f)
+        except (ValueError, ZeroDivisionError):
+            pass
+    try:
+        from decimal import Decimal
+        if isinstance(val, Decimal):
+            return math.floor(Fraction(val)) if val.is_finite() else 0
+    except Exception:
+        pass
+    num = safe_num(val, 0.0)
+    return math.floor(Fraction(str(num)))
+
+
+def _floor_fraction(val: Fraction, digits: int) -> float:
+    scale = Fraction(10) ** digits
+    return float(math.floor(val * scale) / scale)
+
+
+def calc_ongeki_tech_rating(
+    ts: int, chart_const: float, is_fc: bool = False, is_ab: bool = False,
+    is_fb: bool = False, is_new_song: bool = False, clear_mark_type: int | None = None,
+) -> float:
+    """音击 Re:Fresh 技术分：先截断基础分，再叠加三个奖励。"""
+    if ts < 500000 or chart_const <= 0:
+        return 0.0
+    c = Fraction(str(chart_const))
+    if ts >= 1010000:
+        base = c + 2
+    elif ts >= 1007500:
+        base = c + Fraction(175, 100) + Fraction(ts - 1007500, 10000)
+    elif ts >= 1000000:
+        base = c + Fraction(125, 100) + Fraction(ts - 1000000, 15000)
+    elif ts >= 990000:
+        base = c + Fraction(75, 100) + Fraction(ts - 990000, 20000)
+    elif ts >= 970000:
+        base = c + Fraction((ts - 970000) * 3, 80000)
+    elif ts >= 900000:
+        base = c - 4 + Fraction(ts - 900000, 17500)
+    elif ts >= 800000:
+        base = c - 6 + Fraction(ts - 800000, 50000)
+    else:
+        base = max(Fraction(0), c - 6) * Fraction(ts - 500000, 300000)
+    base = max(Fraction(0), base)
+    grade = 300 if ts >= 1007500 else 200 if ts >= 1000000 else 100 if ts >= 990000 else 0
+    if clear_mark_type == 3 or (is_ab and is_fb and ts == 1010000):
+        combo = 350
+    elif is_ab or clear_mark_type == 2:
+        combo = 300
+    elif is_fc or clear_mark_type == 1:
+        combo = 100
+    else:
+        combo = 0
+    return round(_floor_fraction(base, 2 if is_new_song else 3) + (grade + combo + 50 * is_fb) / 1000, 3)
+
+
+def calc_ongeki_plat_rating(
+    plat_score: int, max_plat_score: int, chart_const: float,
+    is_lunatic: bool = False, stars_override: int | None = None,
+) -> tuple[int, float]:
+    if is_lunatic or chart_const <= 0:
+        return 0, 0.0
+    if stars_override is not None:
+        stars = min(5, max(0, int(stars_override)))
+    elif max_plat_score > 0:
+        stars = min(5, max(0, (plat_score * 100) // max_plat_score - 93))
+    else:
+        return 0, 0.0
+    c = Fraction(str(chart_const))
+    return stars, _floor_fraction(c * c * stars / 1000, 3)
+
+
+def _floor_rating_sum(values: list[float], count: int, divisor: int, digits: int) -> float:
+    total = sum((Fraction(str(v)) for v in sorted(values, reverse=True)[:count]), Fraction())
+    return _floor_fraction(total / divisor, digits)
+
+
+def aggregate_ongeki_b110(best50: list[float], new10: list[float], plat50: list[float]) -> dict[str, float]:
+    b50_part = _floor_rating_sum(best50, 50, 50, 3)
+    n10_part = _floor_rating_sum(new10, 10, 50, 3)
+    p50_part = _floor_rating_sum(plat50, 50, 50, 3)
+    total = float(Fraction(str(b50_part)) + Fraction(str(n10_part)) + Fraction(str(p50_part)))
+    return dict(b50_part=b50_part, n10_part=n10_part, p50_part=p50_part, total_rating=total)
+
+
 # 舞萌 DX 达成率系数表（从高到低匹配，100.5000% 封顶）
-_MAI_FACTORS: tuple[tuple[float, float], ...] = (
-    (100.5, 22.4),
-    (100.0, 21.6),
-    (99.5, 21.1),
-    (99.0, 20.8),
-    (98.0, 20.3),
-    (97.0, 20.0),
-    (94.0, 16.8),
-    (90.0, 15.2),
-    (80.0, 13.6),
-    (75.0, 12.0),
-    (70.0, 11.2),
-    (60.0, 9.6),
-    (50.0, 8.0),
-    (40.0, 6.4),
-    (30.0, 4.8),
-    (20.0, 3.2),
-    (10.0, 1.6),
+_MAI_FACTORS: tuple[tuple[str, str], ...] = (
+    ("100.5", "22.4"),
+    ("100.4999", "22.2"),
+    ("100.0", "21.6"),
+    ("99.9999", "21.4"),
+    ("99.5", "21.1"),
+    ("99.0", "20.8"),
+    ("98.9999", "20.6"),
+    ("98.0", "20.3"),
+    ("97.0", "20.0"),
+    ("96.9999", "17.6"),
+    ("94.0", "16.8"),
+    ("90.0", "15.2"),
+    ("80.0", "13.6"),
+    ("79.9999", "12.8"),
+    ("75.0", "12.0"),
+    ("70.0", "11.2"),
+    ("60.0", "9.6"),
+    ("50.0", "8.0"),
+    ("40.0", "6.4"),
+    ("30.0", "4.8"),
+    ("20.0", "3.2"),
+    ("10.0", "1.6"),
 )
 
 _MAI_MILESTONES: tuple[float, ...] = (97.0, 98.0, 99.0, 99.5, 100.0, 100.5)
 
 # 中二节奏 VERSE+ 分段线性断点 (分数, 定数加成)
-_CHU_BREAKPOINTS: tuple[tuple[int, float], ...] = (
-    (1009000, 2.15),
-    (1007500, 2.00),
-    (1005000, 1.50),
-    (1000000, 1.00),
-    (975000, 0.00),
-    (925000, -3.00),
-    (900000, -5.00),
+_CHU_BREAKPOINTS: tuple[tuple[int, str], ...] = (
+    (1009000, "2.15"),
+    (1007500, "2.00"),
+    (1005000, "1.50"),
+    (1000000, "1.00"),
+    (975000, "0.00"),
+    (925000, "-3.00"),
+    (900000, "-5.00"),
 )
 
 _CHU_MILESTONES: tuple[int, ...] = (1005000, 1007500, 1009000)
@@ -97,20 +206,21 @@ def resolve_chart_const(
 
 
 def maimai_single_rating(const: float, achievement: float) -> int:
-    """计算舞萌 DX 单曲 Rating（100.5000% 封顶，向下取整）。"""
+    """计算舞萌 DX 单曲 Rating（100.5000% 封顶，精确十进制向下取整）。"""
     c = safe_num(const, 0.0)
     ach = safe_num(achievement, 0.0)
     if c <= 0 or ach <= 0:
         return 0
-    capped = min(ach, 100.5)
-    factor = 0.0
+    c_frac = Fraction(str(c))
+    capped = min(Fraction(str(ach)), Fraction("100.5"))
+    factor = Fraction(0)
     for threshold, f in _MAI_FACTORS:
-        if capped >= threshold:
-            factor = f
+        if capped >= Fraction(threshold):
+            factor = Fraction(f)
             break
     if factor <= 0:
         return 0
-    return math.floor(round(c * capped / 100.0 * factor, 9))
+    return math.floor(c_frac * capped * factor / 100)
 
 
 def maimai_push_candidates(
@@ -169,30 +279,37 @@ def maimai_push_candidates(
 
 
 def chunithm_single_rating(const: float, score: int | float) -> float:
-    """计算中二节奏单曲 Rating（1,009,000 封顶 const+2.15，向下截断保留两位小数）。"""
+    """计算中二节奏单曲 Rating（1,009,000 封顶 const+2.15，精确十进制向下截断保留两位小数）。"""
     c = safe_num(const, 0.0)
     sc = int(safe_num(score, 0.0))
     if c <= 0 or sc <= 500000:
         return 0.0
 
+    c_frac = Fraction(str(c))
     if sc >= 1009000:
-        raw = c + 2.15
+        raw = c_frac + Fraction("2.15")
+    elif sc < 800000:
+        mid_val = max(Fraction(0), (c_frac - 5) / 2)
+        raw = mid_val * Fraction(sc - 500000, 300000)
     elif sc < 900000:
-        low_val = max(0.0, c - 5.00)
-        raw = low_val * (sc - 500000) / 400000.0
+        lo_val = max(Fraction(0), (c_frac - 5) / 2)
+        hi_val = max(Fraction(0), c_frac - 5)
+        raw = lo_val + (hi_val - lo_val) * Fraction(sc - 800000, 100000)
     else:
-        raw = c - 5.00
+        raw = c_frac - 5
         for idx in range(len(_CHU_BREAKPOINTS) - 1):
             hi_s, hi_off = _CHU_BREAKPOINTS[idx]
             lo_s, lo_off = _CHU_BREAKPOINTS[idx + 1]
             if sc >= lo_s:
-                ratio = (sc - lo_s) / float(hi_s - lo_s)
-                raw = c + lo_off + (hi_off - lo_off) * ratio
+                ratio = Fraction(sc - lo_s, hi_s - lo_s)
+                lo_f = Fraction(lo_off)
+                hi_f = Fraction(hi_off)
+                raw = c_frac + lo_f + (hi_f - lo_f) * ratio
                 break
 
-    if raw <= 0.0:
+    if raw <= 0:
         return 0.0
-    return math.floor(round(raw * 100.0, 9)) / 100.0
+    return _floor_fraction(raw, 2)
 
 
 def chunithm_push_candidates(

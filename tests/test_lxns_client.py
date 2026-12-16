@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+from extra_fixtures import extra_payloads, iidx_payloads
+
 from core.cache import ChumaiCache
 from core.lxns_client import ChumaiHttpClient, LxnsApiError, fetch_best_profile
 
@@ -110,16 +112,27 @@ class TestLxnsClientAndCache(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cache = ChumaiCache(Path(tmp))
             fake_client = AsyncMock(spec=ChumaiHttpClient)
+            fake_client.fetch_iidx_bytes.side_effect = iidx_payloads().__getitem__
+
+            extra = extra_payloads(sega_titles={"maimai": "Song One", "chunithm": "Chu One"})
 
             async def ok_json(url: str):
+                if url in extra:
+                    return extra[url]
+                if url.endswith("/data.json"):
+                    return {"versions": [], "songs": []}
                 if "maimai/song/list" in url:
                     return {"songs": [{"id": 1, "title": "Song One", "difficulties": {"standard": [], "dx": []}}]}
                 if "maimai/alias/list" in url:
                     return {"aliases": []}
+                if "yuzuchan.moe" in url:
+                    return {"status_code": 200, "content": [{"SongID": 1, "Name": "Song One", "Alias": ["One"]}]}
                 if "chunithm/song/list" in url:
                     return {"songs": [{"id": 2, "title": "Chu One", "difficulties": []}]}
                 if "chunithm/alias/list" in url:
                     return {"aliases": []}
+                if "AmethystTim/chunithm-alias" in url:
+                    return {"songs": [{"cid": "2", "aliases": ["Two"]}]}
                 if "chart_stats" in url:
                     return {"charts": {}}
                 if "music_data" in url:
@@ -129,7 +142,7 @@ class TestLxnsClientAndCache(unittest.IsolatedAsyncioTestCase):
                 return {}
 
             fake_client.fetch_json.side_effect = ok_json
-            fake_client.fetch_text.return_value = "<table></table>"
+            fake_client.fetch_text.side_effect = lambda url: "Song One\tOne\n" if url.endswith(".tsv") else "<table></table>"
 
             summary1 = await cache.refresh_all(fake_client)
             self.assertEqual(summary1["maimai_songs"], 1)
